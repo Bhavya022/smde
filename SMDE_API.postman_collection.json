@@ -1,0 +1,214 @@
+{
+  "info": {
+    "name": "Smart Maritime Document Extractor (SMDE)",
+    "description": "REST API for maritime document extraction using vision-capable LLMs",
+    "version": "1.0.0"
+  },
+  "item": [
+    {
+      "name": "Health Check",
+      "item": [
+        {
+          "name": "Service Health",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "health"]
+            },
+            "description": "Check service health and dependency status"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Document Extraction",
+      "item": [
+        {
+          "name": "Extract (Sync Mode)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "document",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/extract?mode=sync",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "extract"],
+              "query": [
+                {
+                  "key": "mode",
+                  "value": "sync"
+                }
+              ]
+            },
+            "description": "Extract document in sync mode (returns result immediately)"
+          },
+          "response": []
+        },
+        {
+          "name": "Extract (Async Mode)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "document",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "sessionId",
+                  "value": "{{sessionId}}",
+                  "type": "text"
+                },
+                {
+                  "key": "webhookUrl",
+                  "value": "https://example.com/webhook",
+                  "type": "text",
+                  "disabled": true
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/extract?mode=async",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "extract"],
+              "query": [
+                {
+                  "key": "mode",
+                  "value": "async"
+                }
+              ]
+            },
+            "description": "Extract document in async mode (returns jobId immediately)"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Async Job Management",
+      "item": [
+        {
+          "name": "Get Job Status",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/jobs/{{jobId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "jobs", "{{jobId}}"]
+            },
+            "description": "Poll the status of an async extraction job"
+          },
+          "response": []
+        },
+        {
+          "name": "Retry Failed Job",
+          "request": {
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/jobs/{{jobId}}/retry",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "jobs", "{{jobId}}", "retry"]
+            },
+            "description": "Retry a failed extraction job"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Session Management",
+      "item": [
+        {
+          "name": "Get Session Summary",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions/{{sessionId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions", "{{sessionId}}"]
+            },
+            "description": "Get all documents and pending jobs in a session"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Expiring Documents",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions/{{sessionId}}/expiring?withinDays=90",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions", "{{sessionId}}", "expiring"],
+              "query": [
+                {
+                  "key": "withinDays",
+                  "value": "90"
+                }
+              ]
+            },
+            "description": "Get documents expiring within specified days"
+          },
+          "response": []
+        },
+        {
+          "name": "Validate Session (Cross-Document Compliance)",
+          "request": {
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions/{{sessionId}}/validate",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions", "{{sessionId}}", "validate"]
+            },
+            "description": "Run compliance validation across all documents in session"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate Compliance Report",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions/{{sessionId}}/report",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions", "{{sessionId}}", "report"]
+            },
+            "description": "Get comprehensive compliance report for the session"
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000",
+      "type": "string"
+    },
+    {
+      "key": "sessionId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "jobId",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}
