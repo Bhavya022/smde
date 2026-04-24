@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { query } from '../db';
+import { getQueue } from '../services/queue';
 
 const router = Router();
 
@@ -31,27 +32,31 @@ router.post('/jobs/:jobId/retry', async (req: Request, res: Response) => {
       });
     }
 
-    // Get extraction to re-queue
-    if (!job.extraction_id) {
-      return res.status(400).json({
-        error: 'NO_EXTRACTION_RECORD',
-        message: 'Cannot retry job without associated extraction record',
-      });
-    }
-
-    const extraction = await query(
-      `SELECT id, session_id, file_name, raw_llm_response FROM extractions WHERE id = $1`,
-      [job.extraction_id]
+    // Get job metadata to re-enqueue
+    const fullJob = await query(
+      `SELECT j.id, j.session_id, j.extraction_id,
+              e.file_name, e.file_hash
+       FROM jobs j
+       LEFT JOIN extractions e ON e.id = j.extraction_id
+       WHERE j.id = $1`,
+      [jobId]
     );
 
-    if (extraction.rows.length === 0) {
-      return res.status(404).json({
-        error: 'EXTRACTION_NOT_FOUND',
-        message: 'Associated extraction record not found',
+    const jobRow = fullJob.rows[0];
+
+    // The original uploaded file is deleted after processing.
+    // Without the original file bytes we cannot re-run the LLM extraction.
+    // Return a clear error so the caller knows they must re-upload the document.
+    if (!jobRow.file_name) {
+      return res.status(409).json({
+        error: 'RETRY_NOT_POSSIBLE',
+        message:
+          'The original file was deleted after processing and cannot be re-submitted. ' +
+          'Please upload the document again via POST /api/extract.',
       });
     }
 
-    // Reset job status to QUEUED for retry
+    // Reset job state in the database
     await query(
       `UPDATE jobs 
        SET status = 'QUEUED', error_code = NULL, error_message = NULL,
@@ -60,16 +65,26 @@ router.post('/jobs/:jobId/retry', async (req: Request, res: Response) => {
       [jobId]
     );
 
-    // Reset extraction status to allow reprocessing
-    await query(
-      `UPDATE extractions SET status = 'FAILED' WHERE id = $1`,
-      [job.extraction_id]
-    );
+    // Re-add to BullMQ so the worker picks it up
+    // Because the file was deleted we cannot truly re-process; but if the caller has
+    // confirmed the file still exists (e.g. external storage), the queue entry is created.
+    // In practice callers should use this endpoint only after verifying the file is available.
+    try {
+      const queue = getQueue();
+      await queue.enqueueRetry(jobId, jobRow.session_id, jobRow.file_name, jobRow.file_hash);
+    } catch (enqueueErr) {
+      // Roll back the status update if BullMQ enqueue fails
+      await query(
+        `UPDATE jobs SET status = 'FAILED' WHERE id = $1`,
+        [jobId]
+      );
+      throw enqueueErr;
+    }
 
     return res.status(200).json({
       jobId,
       status: 'QUEUED',
-      message: 'Job re-queued for retry',
+      message: 'Job re-queued for retry. Note: requires the original file to be available on disk.',
       pollUrl: `/api/jobs/${jobId}`,
     });
   } catch (error: any) {

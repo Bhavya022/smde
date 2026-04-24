@@ -16,6 +16,7 @@ router.post('/extract', async (req: Request, res: Response<ExtractionResult | As
     const allowed = await rateLimiter.checkLimit(ip);
 
     if (!allowed) {
+      res.set('Retry-After', '60');
       return res.status(429).json({
         error: 'RATE_LIMITED',
         message: 'Too many requests. Maximum 10 requests per minute.',
@@ -258,10 +259,10 @@ router.get('/sessions/:sessionId', async (req: Request, res: Response) => {
       });
     }
 
-    // Get all documents
+    // Get all documents (include validity_json for expiry window check)
     const documents = await query(
       `SELECT id, file_name, document_type, applicable_role, holder_name,
-              confidence, is_expired, flags_json, created_at
+              confidence, is_expired, flags_json, validity_json, created_at
        FROM extractions
        WHERE session_id = $1 AND status = 'COMPLETE'
        ORDER BY created_at DESC`,
@@ -284,22 +285,45 @@ router.get('/sessions/:sessionId', async (req: Request, res: Response) => {
       isExpired: doc.is_expired,
       flagCount: (doc.flags_json || []).length,
       criticalFlagCount: (doc.flags_json || []).filter((f: any) => f.severity === 'CRITICAL').length,
+      daysUntilExpiry: doc.validity_json?.daysUntilExpiry ?? null,
       createdAt: doc.created_at,
     }));
 
-    // Determine overall health
-    let overallHealth = 'OK';
+    // Derive the dominant role from extracted documents by majority count
+    const roleCounts: Record<string, number> = {};
+    for (const doc of documentList) {
+      const role = doc.applicableRole || 'N/A';
+      roleCounts[role] = (roleCounts[role] || 0) + 1;
+    }
+    const dominantRole = ['DECK', 'ENGINE', 'BOTH']
+      .filter((r) => roleCounts[r])
+      .sort((a, b) => (roleCounts[b] || 0) - (roleCounts[a] || 0))[0];
+    const detectedRole = dominantRole || null;
+
+    // Overall health per spec:
+    //   CRITICAL — any CRITICAL flag or any expired required cert
+    //   WARN     — any MEDIUM/HIGH flag, or any cert expiring within 90 days
+    //   OK       — everything else
     const hasCriticalFlags = documentList.some((d: any) => d.criticalFlagCount > 0);
-    const hasExpired = documentList.some((d: any) => d.isExpired);
-    if (hasCriticalFlags || hasExpired) {
+    const hasExpiredDocs = documentList.some((d: any) => d.isExpired);
+    const hasHighFlags = documentList.some(
+      (d: any) => (d.flags_json || []).some((f: any) => f.severity === 'HIGH' || f.severity === 'MEDIUM')
+    );
+    const hasExpiringWithin90 = documentList.some(
+      (d: any) => d.daysUntilExpiry !== null && d.daysUntilExpiry >= 0 && d.daysUntilExpiry <= 90
+    );
+
+    let overallHealth: 'OK' | 'WARN' | 'CRITICAL' = 'OK';
+    if (hasCriticalFlags || hasExpiredDocs) {
       overallHealth = 'CRITICAL';
-    } else if (documentList.some((d: any) => d.flagCount > 0)) {
+    } else if (hasHighFlags || hasExpiringWithin90) {
       overallHealth = 'WARN';
     }
 
     return res.status(200).json({
       sessionId,
       documentCount: documentList.length,
+      detectedRole,
       overallHealth,
       documents: documentList,
       pendingJobs: jobs.rows.map((j: any) => ({

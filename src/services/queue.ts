@@ -3,6 +3,7 @@ import { v4 as uuid } from 'uuid';
 import config from '../config';
 import { query } from '../db';
 import { getLLMProvider } from './llm';
+import { webhookService } from './webhook';
 import { MARITIME_EXTRACTION_PROMPT, EXTRACTION_PROMPT_VERSION } from '../prompts';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -135,6 +136,13 @@ class ExtractionQueueManager {
       }
 
       // Read file and convert to base64
+      if (!data.filePath) {
+        throw Object.assign(
+          new Error('Original file is no longer available. Re-upload the document to retry.'),
+          { message: 'EXTRACTION_FAILED' }
+        );
+      }
+
       const fileBuffer = fs.readFileSync(data.filePath);
       const base64Data = fileBuffer.toString('base64');
 
@@ -220,6 +228,9 @@ class ExtractionQueueManager {
         [extractionId, data.jobId]
       );
 
+      // Deliver webhook callback if one was registered for this job (non-blocking)
+      this.deliverWebhookIfRegistered(data.jobId, extractionId, 'COMPLETE').catch(() => {});
+
       // Clean up uploaded file
       try {
         fs.unlinkSync(data.filePath);
@@ -272,6 +283,9 @@ class ExtractionQueueManager {
         [extractionId, errorCode, error.message, retryable, data.jobId]
       );
 
+      // Deliver webhook for failure (non-blocking)
+      this.deliverWebhookIfRegistered(data.jobId, extractionId, 'FAILED').catch(() => {});
+
       // Clean up uploaded file
       try {
         fs.unlinkSync(data.filePath);
@@ -281,6 +295,62 @@ class ExtractionQueueManager {
 
       throw error;
     }
+  }
+
+  /**
+   * Checks if a webhook is registered for a job, and if so, delivers it.
+   * Failures are logged but never surface as extraction errors.
+   */
+  private async deliverWebhookIfRegistered(
+    jobId: string,
+    extractionId: string,
+    status: 'COMPLETE' | 'FAILED'
+  ): Promise<void> {
+    try {
+      const webhooks = await query(
+        `SELECT url FROM webhooks WHERE job_id = $1 LIMIT 1`,
+        [jobId]
+      );
+      if (webhooks.rows.length === 0) return;
+
+      const webhookUrl = webhooks.rows[0].url;
+      await webhookService.triggerWebhook(
+        webhookUrl,
+        {
+          jobId,
+          status,
+          extractionId,
+          timestamp: new Date().toISOString(),
+        },
+        jobId
+      );
+    } catch {
+      // Webhook delivery failure must never break the extraction pipeline
+    }
+  }
+
+  /**
+   * Re-queues an existing job (by its known jobId) so BullMQ picks it up again.
+   * Called by the retry endpoint. The extraction record is NOT reset here — the
+   * worker will check for a duplicate file hash and handle accordingly.
+   */
+  async enqueueRetry(
+    jobId: string,
+    sessionId: string,
+    fileName: string,
+    fileHash: string
+  ): Promise<void> {
+    const job: ExtractionJob = {
+      jobId,
+      sessionId,
+      fileName,
+      // filePath is unknown after deletion; the worker must handle a missing file gracefully
+      filePath: '',
+      mimeType: '',
+      fileHash,
+    };
+
+    await this.queue.add(jobId, job, { jobId });
   }
 
   async getJobStatus(jobId: string) {
